@@ -47,15 +47,17 @@ SCENE_DURATION_SEC = 10.0
 OUTPUT_FPS = 10
 
 POSSIBLE_GOAL_TYPE = 39  # GameEvent.Type.POSSIBLE_GOAL
+GOAL_TYPE = 8           # GameEvent.Type.GOAL
+_GOAL_EVENT_TYPES = {GOAL_TYPE, POSSIBLE_GOAL_TYPE}
 _TEAM_YELLOW = 1         # sslgc.Team.YELLOW
 _TEAM_BLUE = 2           # sslgc.Team.BLUE
-# POSSIBLE_GOALは同一停止中に複数のRefメッセージに現れる。
-# 同チームの連続イベントをまとめるクールダウン（秒）。
-_POSSIBLE_GOAL_COOLDOWN_NS = int(5 * 1e9)
+# 同一チームの連続イベントをまとめるクールダウン（秒）。
+_POSSIBLE_GOAL_COOLDOWN_NS = int(3 * 1e9)
+_GOAL_MATCH_WINDOW_NS = int(60 * 1e9)  # スコア更新前60秒以内をイベント探索範囲とする
 
 
-def _collect_possible_goals(referee_snapshots: list) -> list[tuple[int, int]]:
-    """referee_snapshots から POSSIBLE_GOAL イベントを収集する（重複排除済み）。
+def _extract_goal_events(referee_snapshots: list) -> list[tuple[int, int]]:
+    """referee_snapshots から POSSIBLE_GOAL (39) および GOAL (8) イベントを収集する（重複排除済み）。
 
     Returns:
         [(timestamp_ns, by_team_int), ...]  時系列順
@@ -66,24 +68,29 @@ def _collect_possible_goals(referee_snapshots: list) -> list[tuple[int, int]]:
     last_ts_by_team: dict[int, int] = {}
 
     for timestamp_ns, ref in referee_snapshots:
-        for ge in ref.game_events:
-            if ge.type != POSSIBLE_GOAL_TYPE:
-                continue
-            try:
+        for ge in getattr(ref, "game_events", []):
+            by_team = None
+            if ge.type in _GOAL_EVENT_TYPES:
+                if ge.HasField("possible_goal"):
+                    by_team = ge.possible_goal.by_team
+                elif ge.HasField("goal"):
+                    by_team = ge.goal.by_team
+            elif ge.HasField("possible_goal"):
                 by_team = ge.possible_goal.by_team
-            except AttributeError:
+            elif ge.HasField("goal"):
+                by_team = ge.goal.by_team
+
+            if by_team not in (_TEAM_YELLOW, _TEAM_BLUE):
                 continue
 
-            # IDがあれば ID ベースで重複排除
             eid = ge.id if ge.HasField("id") else None
             if eid:
                 if eid in seen_ids:
                     continue
                 seen_ids.add(eid)
             else:
-                # ID なし: 同チームのクールダウン内なら重複とみなす
                 last = last_ts_by_team.get(by_team)
-                if last is not None and timestamp_ns - last < _POSSIBLE_GOAL_COOLDOWN_NS:
+                if last is not None and abs(timestamp_ns - last) < _POSSIBLE_GOAL_COOLDOWN_NS:
                     continue
 
             last_ts_by_team[by_team] = timestamp_ns
@@ -92,15 +99,117 @@ def _collect_possible_goals(referee_snapshots: list) -> list[tuple[int, int]]:
     return result
 
 
-def _find_possible_goal_time(possible_goals: list[tuple[int, int]], goal_time_ns: int, team_int: int) -> int:
-    """スコア変化（goal_time_ns）直前で by_team が一致する POSSIBLE_GOAL のタイムスタンプを返す。
+def _collect_possible_goals(referee_snapshots: list) -> list[tuple[int, int]]:
+    """後方互換用: _extract_goal_events を呼び出す。"""
+    return _extract_goal_events(referee_snapshots)
 
-    見つからない場合は goal_time_ns をそのまま返す（フォールバック）。
+
+def _find_possible_goal_time(possible_goals: list[tuple[int, int]], goal_time_ns: int, team_int: int) -> int:
+    """スコア変化（goal_time_ns）直前で by_team が一致するゴールイベントのタイムスタンプを返す。
+
+    直前60秒以内の一致を探し、見つからない場合は goal_time_ns をそのまま返す（フォールバック）。
     """
     for ts, bt in reversed(possible_goals):
-        if ts <= goal_time_ns and bt == team_int:
+        if 0 <= (goal_time_ns - ts) <= _GOAL_MATCH_WINDOW_NS and bt == team_int:
             return ts
     return goal_time_ns
+
+
+def _match_goals_with_events(referee_snapshots: list) -> list[dict]:
+    """Refereeの全履歴からスコア変化とゴールイベント（またはSTOP遷移）を照合し、
+    各ゴールの確定情報（インデックス、得点チーム、スコア、時間窓 [scene_start_ns, scene_end_ns]）を返す。
+    """
+    if not referee_snapshots:
+        return []
+
+    events = _extract_goal_events(referee_snapshots)
+
+    # コマンド遷移履歴（STOP=1 または HALT=0 への遷移）
+    stop_transitions: list[int] = []
+    prev_cmd = None
+    for timestamp_ns, ref in referee_snapshots:
+        cmd = getattr(ref, "command", None)
+        if cmd is not None:
+            if prev_cmd is not None and prev_cmd != cmd:
+                if cmd in (0, 1) and prev_cmd not in (0, 1):
+                    stop_transitions.append(timestamp_ns)
+            prev_cmd = cmd
+
+    # スコア変化の検出とイベントマッチング
+    goals: list[dict] = []
+    prev_y = -1
+    prev_b = -1
+    goal_index = 0
+    used_event_indices: set[int] = set()
+
+    for timestamp_ns, ref in referee_snapshots:
+        try:
+            y = int(ref.yellow.score)
+            b = int(ref.blue.score)
+        except (AttributeError, ValueError):
+            continue
+
+        if prev_y < 0:
+            prev_y = y
+            prev_b = b
+            continue
+
+        scored_by = None
+        team_int = None
+        if y > prev_y:
+            scored_by = "yellow"
+            team_int = _TEAM_YELLOW
+        elif b > prev_b:
+            scored_by = "blue"
+            team_int = _TEAM_BLUE
+
+        if scored_by and team_int is not None:
+            # 1. スコア更新前 60秒以内で、該当チームのゴールイベントを逆順に探索
+            matched_event_idx = None
+            matched_event_ts = None
+            for idx in range(len(events) - 1, -1, -1):
+                if idx in used_event_indices:
+                    continue
+                ev_ts, ev_team = events[idx]
+                if ev_team == team_int:
+                    diff = timestamp_ns - ev_ts
+                    if -1e9 <= diff <= _GOAL_MATCH_WINDOW_NS:
+                        matched_event_idx = idx
+                        matched_event_ts = ev_ts
+                        break
+
+            if matched_event_idx is not None and matched_event_ts is not None:
+                used_event_indices.add(matched_event_idx)
+                scene_end_ns = matched_event_ts
+            else:
+                # 2. 直前の STOP / HALT 遷移フォールバック (スコア更新前60秒以内)
+                fallback_ts = None
+                for s_ts in reversed(stop_transitions):
+                    if 0 <= (timestamp_ns - s_ts) <= _GOAL_MATCH_WINDOW_NS:
+                        fallback_ts = s_ts
+                        break
+                if fallback_ts is not None:
+                    scene_end_ns = fallback_ts
+                else:
+                    # 3. 最終フォールバック (スコア更新時刻)
+                    scene_end_ns = timestamp_ns
+
+            scene_start_ns = scene_end_ns - int(SCENE_DURATION_SEC * 1e9)
+            goals.append({
+                "goal_index": goal_index,
+                "scored_by": scored_by,
+                "team_int": team_int,
+                "score_after": {"yellow": y, "blue": b},
+                "score_update_ns": timestamp_ns,
+                "scene_end_ns": scene_end_ns,
+                "scene_start_ns": scene_start_ns,
+            })
+            goal_index += 1
+
+        prev_y = y
+        prev_b = b
+
+    return goals
 
 
 def _iter_messages(data: bytes) -> Iterator[tuple[int, int, bytes]]:
@@ -242,6 +351,22 @@ def extract_goal_scenes(log_gz_bytes: bytes) -> list[dict]:
         data = dec.decompress(log_gz_bytes)
         data += dec.flush()
 
+    # Pass 1: Refereeメッセージのみ高速パースしてゴール情報を特定
+    referee_snapshots: list[tuple[int, object]] = []
+    for timestamp_ns, msg_type, raw in _iter_messages(data):
+        if msg_type == MSG_TYPE_REFEREE:
+            try:
+                ref = ssl_gc_referee_message_pb2.Referee()
+                ref.ParseFromString(raw)
+                referee_snapshots.append((timestamp_ns, ref))
+            except Exception:
+                pass
+
+    goals = _match_goals_with_events(referee_snapshots)
+    if not goals:
+        del data
+        return []
+
     # TrackerとVisionが混在するログに備え、事前スキャンでmessage typeを確定
     use_tracker = _scan_has_tracker(data)
     accepted_types = {MSG_TYPE_TRACKER} if use_tracker else {
@@ -249,93 +374,62 @@ def extract_goal_scenes(log_gz_bytes: bytes) -> list[dict]:
         MSG_TYPE_VISION_2014,
     }
 
-    referee_snapshots: list[tuple[int, object]] = []
-    scene_buffer: deque[dict] = deque(
-        maxlen=int((SCENE_DURATION_SEC + 5.0) * 150 + 1)
-    )
-    goal_snapshots: list[tuple[int, int, str, int, int, list[dict]]] = []
-    prev_yellow = prev_blue = 0
+    # 各ゴールに必要なフレームを収集するためのバッファ
+    goal_frames: dict[int, list[dict]] = {g["goal_index"]: [] for g in goals}
+    goal_windows = [
+        (g["scene_start_ns"], g["scene_end_ns"], g["goal_index"])
+        for g in goals
+    ]
+    min_window_start = min(w[0] for w in goal_windows)
+    max_window_end = max(w[1] for w in goal_windows)
 
-    # ゴール前後に必要なフレームだけを循環バッファに保持する。
+    # Pass 2: ゴール時間窓に含まれるフレームのみデコード
     for timestamp_ns, msg_type, raw in _iter_messages(data):
-        if msg_type == MSG_TYPE_REFEREE:
-            try:
-                ref = ssl_gc_referee_message_pb2.Referee()
-                ref.ParseFromString(raw)
-                referee_snapshots.append((timestamp_ns, ref))
-                yellow, blue = int(ref.yellow.score), int(ref.blue.score)
-                scored_by = None
-                team_int = None
-                if yellow > prev_yellow:
-                    scored_by = "yellow"
-                    team_int = _TEAM_YELLOW
-                elif blue > prev_blue:
-                    scored_by = "blue"
-                    team_int = _TEAM_BLUE
-                if scored_by and team_int is not None and scene_buffer:
-                    goal_snapshots.append(
-                        (
-                            timestamp_ns,
-                            team_int,
-                            scored_by,
-                            yellow,
-                            blue,
-                            list(scene_buffer),
-                        )
-                    )
-                prev_yellow, prev_blue = yellow, blue
-            except Exception:
-                pass
+        if msg_type not in accepted_types:
+            continue
+        if timestamp_ns < min_window_start or timestamp_ns > max_window_end:
+            continue
 
-        elif msg_type in accepted_types:
-            try:
-                if use_tracker:
-                    wrapper = TrackerWrapperPacket()
-                    wrapper.ParseFromString(raw)
-                    frame = _tracker_to_frame(timestamp_ns, wrapper)
-                else:
-                    wrapper = ssl_vision_wrapper_pb2.SSL_WrapperPacket()
-                    wrapper.ParseFromString(raw)
-                    frame = _detection_to_frame(timestamp_ns, wrapper)
-                if frame:
-                    scene_buffer.append(frame)
-            except Exception:
-                pass
+        matched_gids = [
+            gid for (start_ns, end_ns, gid) in goal_windows
+            if start_ns <= timestamp_ns <= end_ns
+        ]
+        if not matched_gids:
+            continue
+
+        try:
+            if use_tracker:
+                wrapper = TrackerWrapperPacket()
+                wrapper.ParseFromString(raw)
+                frame = _tracker_to_frame(timestamp_ns, wrapper)
+            else:
+                wrapper = ssl_vision_wrapper_pb2.SSL_WrapperPacket()
+                wrapper.ParseFromString(raw)
+                frame = _detection_to_frame(timestamp_ns, wrapper)
+
+            if frame:
+                for gid in matched_gids:
+                    goal_frames[gid].append(frame)
+        except Exception:
+            pass
 
     del data
 
-    possible_goals = _collect_possible_goals(referee_snapshots)
     scenes: list[dict] = []
-    goal_index = 0
-    for (
-        goal_time_ns,
-        team_int,
-        scored_by,
-        yellow,
-        blue,
-        frames_snapshot,
-    ) in goal_snapshots:
-        scene_end_ns = _find_possible_goal_time(
-            possible_goals, goal_time_ns, team_int
-        )
-        start_ns = scene_end_ns - int(SCENE_DURATION_SEC * 1e9)
-        raw_frames = [
-            frame
-            for frame in frames_snapshot
-            if start_ns <= frame["t_ns"] <= scene_end_ns
-        ]
-        if raw_frames:
+    for g in goals:
+        gid = g["goal_index"]
+        raw = goal_frames.get(gid, [])
+        if raw:
             scenes.append({
-                "goal_index": goal_index,
-                "scored_by": scored_by,
-                "score_after": {"yellow": yellow, "blue": blue},
+                "goal_index": gid,
+                "scored_by": g["scored_by"],
+                "score_after": g["score_after"],
                 "duration_sec": SCENE_DURATION_SEC,
                 "fps": OUTPUT_FPS,
                 "frames": _downsample_frames(
-                    raw_frames, scene_end_ns, SCENE_DURATION_SEC, OUTPUT_FPS
+                    raw, g["scene_end_ns"], SCENE_DURATION_SEC, OUTPUT_FPS
                 ),
             })
-            goal_index += 1
 
     return scenes
 
@@ -1053,40 +1147,22 @@ def _downsample_replay_frames(frames: list[dict], start_ns: int, fps: int) -> li
 
 def _goal_scenes_from_parsed(position_frames: list[dict], referee_snapshots: list) -> list[dict]:
     """パース済みデータからゴールシーンを抽出 (extract_goal_scenes の内部版)。"""
-    possible_goals = _collect_possible_goals(referee_snapshots)
+    goals = _match_goals_with_events(referee_snapshots)
     scenes: list[dict] = []
-    prev_y = prev_b = 0
-    goal_index = 0
-
-    for goal_time_ns, ref in referee_snapshots:
-        y, b = ref.yellow.score, ref.blue.score
-        scored_by = None
-        team_int = None
-        if y > prev_y:
-            scored_by = "yellow"
-            team_int = _TEAM_YELLOW
-        elif b > prev_b:
-            scored_by = "blue"
-            team_int = _TEAM_BLUE
-
-        if scored_by:
-            scene_end_ns = _find_possible_goal_time(possible_goals, goal_time_ns, team_int)
-            start_ns = scene_end_ns - int(SCENE_DURATION_SEC * 1e9)
-            raw = [f for f in position_frames if start_ns <= f["t_ns"] <= scene_end_ns]
-            if raw:
-                frames = _downsample_frames(raw, scene_end_ns, SCENE_DURATION_SEC, OUTPUT_FPS)
-                scenes.append({
-                    "goal_index": goal_index,
-                    "scored_by": scored_by,
-                    "score_after": {"yellow": int(y), "blue": int(b)},
-                    "duration_sec": SCENE_DURATION_SEC,
-                    "fps": OUTPUT_FPS,
-                    "frames": frames,
-                })
-                goal_index += 1
-
-        prev_y, prev_b = y, b
-
+    for g in goals:
+        scene_end_ns = g["scene_end_ns"]
+        start_ns = g["scene_start_ns"]
+        raw = [f for f in position_frames if start_ns <= f["t_ns"] <= scene_end_ns]
+        if raw:
+            frames = _downsample_frames(raw, scene_end_ns, SCENE_DURATION_SEC, OUTPUT_FPS)
+            scenes.append({
+                "goal_index": g["goal_index"],
+                "scored_by": g["scored_by"],
+                "score_after": g["score_after"],
+                "duration_sec": SCENE_DURATION_SEC,
+                "fps": OUTPUT_FPS,
+                "frames": frames,
+            })
     return scenes
 
 
@@ -1227,12 +1303,24 @@ def extract_full_analysis(log_gz_bytes: bytes, filename: str = "") -> dict:
     _pyc = 0; _ptc = 0
     _pts: list[float] = []; _prs: list[float] = []
 
-    # ゴールシーン用循環バッファ (SCENE_DURATION_SEC + 余裕5秒分)
-    _BUF_MAX = int((SCENE_DURATION_SEC + 5.0) * 150 + 1)
-    _sbuf: deque[dict] = deque(maxlen=_BUF_MAX)
-    # ゴールスナップショット: (goal_ts_ns, team_int, scored_by, y_after, b_after, frames)
-    _gsnaps: list[tuple[int, int, str, int, int, list[dict]]] = []
-    _pys = -1; _pbs = -1  # prev yellow/blue score
+    # Pass 1: Refereeメッセージを先行スキャンしてゴール時間窓を特定
+    _ref_for_goals: list[tuple[int, object]] = []
+    for _ts, _m_type, _raw in _iter_messages(data):
+        if _m_type == MSG_TYPE_REFEREE:
+            try:
+                _r = ssl_gc_referee_message_pb2.Referee()
+                _r.ParseFromString(_raw)
+                _ref_for_goals.append((_ts, _r))
+            except Exception:
+                pass
+    _goals_meta = _match_goals_with_events(_ref_for_goals)
+    _goal_windows = [
+        (g["scene_start_ns"], g["scene_end_ns"], g["goal_index"])
+        for g in _goals_meta
+    ]
+    _min_gw = min((w[0] for w in _goal_windows), default=float("inf"))
+    _max_gw = max((w[1] for w in _goal_windows), default=float("-inf"))
+    _goal_raw_frames: dict[int, list[dict]] = {g["goal_index"]: [] for g in _goals_meta}
 
     def _on_frame(frame: dict) -> None:
         nonlocal first_frame_ns, last_frame_ns, _rnext, _rprev
@@ -1411,24 +1499,14 @@ def extract_full_analysis(log_gz_bytes: bytes, filename: str = "") -> dict:
                 _ptc += 1
                 if cl == "yellow": _pyc += 1
 
-        # ゴールシーン用循環バッファ
-        _sbuf.append(frame)
+        # ゴールシーン用フレーム収集
+        if _min_gw <= t <= _max_gw:
+            for _w_start, _w_end, _gid in _goal_windows:
+                if _w_start <= t <= _w_end:
+                    _goal_raw_frames[_gid].append(frame)
 
     def _on_referee(ts: int, ref) -> None:
-        nonlocal _pys, _pbs
         referee_snapshots.append((ts, ref))
-        try:
-            y = int(ref.yellow.score); b = int(ref.blue.score)
-        except Exception:
-            return
-        if _pys < 0:
-            _pys = y; _pbs = b; return
-        scored_by = None; team_int = None
-        if y > _pys:   scored_by = "yellow"; team_int = _TEAM_YELLOW
-        elif b > _pbs: scored_by = "blue";   team_int = _TEAM_BLUE
-        if scored_by and _sbuf:
-            _gsnaps.append((ts, team_int, scored_by, y, b, list(_sbuf)))
-        _pys = y; _pbs = b
 
     # メインパース (1パス・position_frames を蓄積しない)
     for timestamp_ns, msg_type, raw in _iter_messages(data):
@@ -1495,21 +1573,19 @@ def extract_full_analysis(log_gz_bytes: bytes, filename: str = "") -> dict:
         },
     }
 
-    # ゴールシーン出力 (循環バッファのスナップショットから抽出)
-    possible_goals = _collect_possible_goals(referee_snapshots)
+    # ゴールシーン出力
     goal_scenes: list[dict] = []
-    for gi, (goal_ts, team_int, scored_by, y_aft, b_aft, frames_snap) in enumerate(_gsnaps):
-        scene_end = _find_possible_goal_time(possible_goals, goal_ts, team_int)
-        scene_start = scene_end - int(SCENE_DURATION_SEC * 1e9)
-        raw_sc = [f for f in frames_snap if scene_start <= f["t_ns"] <= scene_end]
+    for g in _goals_meta:
+        gid = g["goal_index"]
+        raw_sc = _goal_raw_frames.get(gid, [])
         if raw_sc:
             goal_scenes.append({
-                "goal_index": gi,
-                "scored_by": scored_by,
-                "score_after": {"yellow": int(y_aft), "blue": int(b_aft)},
+                "goal_index": gid,
+                "scored_by": g["scored_by"],
+                "score_after": g["score_after"],
                 "duration_sec": SCENE_DURATION_SEC,
                 "fps": OUTPUT_FPS,
-                "frames": _downsample_frames(raw_sc, scene_end, SCENE_DURATION_SEC, OUTPUT_FPS),
+                "frames": _downsample_frames(raw_sc, g["scene_end_ns"], SCENE_DURATION_SEC, OUTPUT_FPS),
             })
 
     # ポゼッション出力 (最終ウィンドウのフラッシュ)
