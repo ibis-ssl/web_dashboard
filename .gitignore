@@ -8,5 +8,6 @@ node_modules/
 public/goal_scenes.json
 public/github_action_data.json
 public/match_data.json
+public/match-timelines/
 public/analysis-index.json
 public/analysis-data/

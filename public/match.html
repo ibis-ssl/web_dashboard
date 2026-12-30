@@ -23,13 +23,14 @@
       crossorigin="anonymous"
     />
     <link href="./styles.css" rel="stylesheet" />
+    <link href="./match.css" rel="stylesheet" />
   </head>
   <body>
     <div class="container">
       <!-- ヘッダー -->
       <header class="page-header">
         <h1>ibis-ssl/crane TIGERs対戦統計</h1>
-        <p class="subtitle">match-vs-tigers CI 対戦結果分析ダッシュボード</p>
+        <p class="subtitle">世界トップクラスの TIGERs Mannheim に、シミュレーション対戦でどこまで迫れているか</p>
         <nav class="page-nav">
           <a href="./index.html"         class="nav-link">ホーム</a>
           <a href="./build.html"         class="nav-link">ビルド時間分析</a>
@@ -40,98 +41,94 @@
         </nav>
       </header>
 
-      <!-- サマリーカード -->
-      <div class="summary-cards" id="summary-cards">
-        <div class="summary-card">
-          <div class="summary-card-label">総試合数</div>
-          <div class="summary-card-value" id="total-matches">-</div>
-          <div class="summary-card-subtitle">収集データポイント</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-card-label">勝率</div>
-          <div class="summary-card-value" id="win-rate">-</div>
-          <div class="summary-card-subtitle">CRANE WIN</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-card-label">戦績 (W / L / D)</div>
-          <div class="summary-card-value" id="win-loss-draw">-</div>
-          <div class="summary-card-subtitle">勝利 / 敗北 / 引き分け</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-card-label">最新結果</div>
-          <div class="summary-card-value" id="latest-result">-</div>
-          <div class="summary-card-subtitle" id="latest-date">-</div>
-        </div>
-      </div>
+      <p id="load-status" class="mt-status" role="status">対戦データを読み込んでいます…</p>
 
-      <!-- ファウルサマリーカード -->
-      <div class="summary-cards" id="foul-summary-cards">
-        <div class="summary-card">
-          <div class="summary-card-label">平均ファウル数/試合</div>
-          <div class="summary-card-value" id="avg-fouls">-</div>
-          <div class="summary-card-subtitle" id="avg-fouls-subtitle">ibis / TIGERs</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-card-label">最頻ファウル種別 (ibis)</div>
-          <div class="summary-card-value" id="top-foul-type">-</div>
-          <div class="summary-card-subtitle" id="top-foul-count">-</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-card-label">イエローカード累計</div>
-          <div class="summary-card-value" id="total-yc">-</div>
-          <div class="summary-card-subtitle">ibis / TIGERs</div>
-        </div>
-      </div>
+      <main id="match-content" hidden>
+        <section class="chart-card" aria-labelledby="now-title">
+          <h2 id="now-title">現在の強さ</h2>
+          <div id="now"></div>
+        </section>
 
-      <!-- スコア推移 -->
-      <div class="chart-card">
-        <h2>スコア推移</h2>
-        <p class="chart-description">試合ごとのゴール数の推移</p>
-        <div class="chart-container" id="score-history-chart"></div>
-      </div>
-
-      <!-- ファウル推移 -->
-      <div class="chart-card">
-        <h2>ファウル推移</h2>
-        <p class="chart-description">試合ごとのファウル数の推移</p>
-        <div class="chart-container" id="foul-trend-chart"></div>
-      </div>
-
-      <!-- 勝敗分布 -->
-      <div class="chart-card">
-        <h2>勝敗分布</h2>
-        <p class="chart-description">全試合の勝敗内訳</p>
-        <div class="chart-container" id="result-distribution-chart"></div>
-      </div>
-
-      <!-- ファウル比較 -->
-      <div class="chart-card">
-        <h2>ファウル種別比較</h2>
-        <p class="chart-description">全試合を通じたファウル種別ごとの累計回数</p>
-        <div class="chart-container" id="foul-comparison-chart"></div>
-      </div>
-
-      <!-- ファウル種別内訳 -->
-      <div class="chart-card">
-        <h2>ファウル種別内訳</h2>
-        <p class="chart-description">チームごとのファウル種別分布</p>
-        <div class="row">
-          <div class="col-md-6">
-            <div class="chart-container" id="foul-donut-ibis"></div>
+        <section class="chart-card" aria-labelledby="trend-title">
+          <h2 id="trend-title">強さの推移</h2>
+          <p class="chart-description">develop の試合を日ごとに集計（日本時間）。試合数が少ない日は大きくぶれます。</p>
+          <div class="mt-columns">
+            <div>
+              <h3>勝敗の割合</h3>
+              <div id="trend-results"></div>
+            </div>
+            <div>
+              <h3>得点と失点（実時間10分あたり）</h3>
+              <div id="trend-goals"></div>
+            </div>
           </div>
-          <div class="col-md-6">
-            <div class="chart-container" id="foul-donut-tigers"></div>
-          </div>
-        </div>
-      </div>
+          <p class="mt-note">12/26 に、前後半を規定時間どおり最後まで戦う方式へ変わりました（crane #1682）。この日の前後は、試合の長さと再開の扱いが違います。</p>
+          <details class="mt-details">
+            <summary>数値を表で見る</summary>
+            <div class="mt-scroll" id="trend-table"></div>
+          </details>
+        </section>
 
-      <!-- 試合結果テーブル -->
-      <div class="chart-card">
-        <h2>試合結果一覧</h2>
-        <p class="chart-description">全試合の詳細結果</p>
-        <div id="match-table"></div>
-      </div>
+        <section class="chart-card" aria-labelledby="ab-title">
+          <h2 id="ab-title">A/B実験</h2>
+          <p class="chart-description">変更版と比較対象を、同じ条件で同じ数だけ TIGERs と戦わせた結果です。右の点は得失点差の差で、右に寄るほど変更版が優勢です。</p>
+          <p class="mt-note" id="ab-noise"></p>
+          <div id="ab-list"></div>
+        </section>
+
+        <section class="chart-card" aria-labelledby="records-title">
+          <h2 id="records-title">記録と名場面</h2>
+          <p class="chart-description">実験の試合も含みます。5分未満の動作確認の試合は除きます。</p>
+          <div class="mt-records" id="records"></div>
+        </section>
+
+        <section class="chart-card" aria-labelledby="goals-title">
+          <h2 id="goals-title">得点の時間帯</h2>
+          <p class="chart-description" id="goal-times-lead"></p>
+          <div id="goal-times"></div>
+          <p class="mt-note">時刻は試合開始からの実時間で、ボール配置などの停止時間を含みます。10分の試合は、実時間でおよそ12〜17分かかります。終わりの時間帯は、そこまで続いた試合が少ないぶん低く出ます。</p>
+        </section>
+
+        <section class="chart-card" aria-labelledby="duel-title">
+          <h2 id="duel-title">反則の対決表</h2>
+          <p class="chart-description" id="duel-lead"></p>
+          <div id="duel"></div>
+        </section>
+
+        <section class="chart-card" aria-labelledby="list-title">
+          <h2 id="list-title">試合一覧</h2>
+          <div class="mt-filters">
+            <label>種類
+              <select id="filter-kind">
+                <option value="develop">develop</option>
+                <option value="experiment">実験・開発ブランチ</option>
+                <option value="all">すべて</option>
+              </select>
+            </label>
+            <label>結果
+              <select id="filter-outcome">
+                <option value="all">すべて</option>
+                <option value="win">勝ち</option>
+                <option value="draw">引き分け</option>
+                <option value="loss">負け</option>
+              </select>
+            </label>
+            <span id="filter-count" role="status"></span>
+          </div>
+          <div id="match-table"></div>
+        </section>
+
+        <p class="mt-note" id="scope-note"></p>
+      </main>
     </div>
+
+    <dialog id="match-dialog" class="mt-dialog" aria-labelledby="dialog-title">
+      <div class="mt-dialog-head">
+        <h2 id="dialog-title"></h2>
+        <button type="button" id="dialog-close" class="mt-button">閉じる</button>
+      </div>
+      <div id="dialog-body"></div>
+    </dialog>
     <script src="./match.js"></script>
   </body>
 </html>

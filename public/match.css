@@ -1,0 +1,158 @@
+/* TIGERs対戦統計。青 = ibis・勝ち、赤 = TIGERs・負け、灰 = 引き分け で全体を通す */
+:root {
+  --mt-ibis: #0969da;
+  --mt-tigers: #cf222e;
+  --mt-draw: #c9d1d9;
+}
+
+.chart-card h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.mt-status { color: var(--text-secondary); padding: 24px 0; }
+.mt-status.is-error { color: var(--mt-tigers); }
+.mt-note { font-size: 0.85rem; color: var(--text-secondary); margin: 12px 0 0; }
+.mt-scroll { overflow-x: auto; }
+.mt-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+.mt-columns > * { min-width: 0; }
+
+.mt-details { margin-top: 12px; font-size: 0.9rem; }
+.mt-details summary { cursor: pointer; color: var(--accent-blue); }
+.mt-details table { width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.mt-details th, .mt-details td {
+  padding: 4px 12px 4px 0;
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+}
+
+/* 勝敗の帯 */
+.mt-band { display: flex; gap: 2px; height: 28px; }
+.mt-band > span {
+  border-radius: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 28px;
+  padding-left: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 3px;
+}
+.mt-band.is-thin, .mt-band.is-thin > span { height: 20px; line-height: 20px; }
+.mt-band.is-thin > span { padding-left: 6px; font-size: 0.75rem; }
+.mt-win { background: var(--mt-ibis); color: #fff; }
+.mt-draw { background: var(--mt-draw); color: var(--text-primary); }
+.mt-loss { background: var(--mt-tigers); color: #fff; }
+
+.mt-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0; font-size: 0.85rem; color: var(--text-secondary); }
+.mt-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+
+/* 現在の強さ */
+.mt-hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 24px; margin-bottom: 16px; }
+.mt-hero-value { font-size: 3.5rem; font-weight: 700; line-height: 1.1; }
+.mt-hero-value small { font-size: 1.1rem; font-weight: 600; margin-right: 8px; }
+.mt-hero-text { color: var(--text-secondary); }
+.mt-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 16px; margin: 20px 0 0; }
+.mt-stats dt { font-size: 0.85rem; font-weight: 400; color: var(--text-secondary); }
+.mt-stats dd { font-size: 1.5rem; font-weight: 600; margin: 0; }
+.mt-form { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 4px; }
+.mt-form button {
+  border: 0;
+  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+/* A/B実験 */
+.mt-ab {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1.4fr);
+  gap: 24px;
+  align-items: center;
+  padding: 16px 0;
+  border-top: 1px solid var(--border-color);
+}
+.mt-ab-name { font-weight: 600; overflow-wrap: anywhere; }
+.mt-ab-meta { font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mt-ab-side { display: grid; grid-template-columns: 4.5em 1fr; gap: 8px; align-items: center; font-size: 0.8rem; margin: 4px 0; }
+.mt-ab-verdict { font-size: 0.85rem; }
+.mt-ab svg { display: block; width: 100%; height: 34px; overflow: visible; }
+
+/* 記録 */
+.mt-records { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+.mt-record {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+button.mt-record:hover { border-color: var(--accent-blue); }
+.mt-record > span { display: block; }
+.mt-record-label { font-size: 0.85rem; color: var(--text-secondary); }
+.mt-record-value { font-size: 1.6rem; font-weight: 700; }
+.mt-record-text { font-size: 0.85rem; overflow-wrap: anywhere; }
+
+/* 反則の対決表 */
+.mt-duel-row {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr) 14em minmax(0, 1fr) 3em;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 0;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.mt-duel-row.is-head { font-weight: 600; }
+.mt-duel-name { text-align: center; }
+.mt-duel-left { text-align: right; }
+.mt-duel-bar { height: 14px; }
+.mt-duel-bar > span { display: block; height: 100%; }
+.mt-duel-bar.is-ibis > span { background: var(--mt-ibis); border-radius: 4px 0 0 4px; margin-left: auto; }
+.mt-duel-bar.is-tigers > span { background: var(--mt-tigers); border-radius: 0 4px 4px 0; }
+.mt-duel h3 { margin: 20px 0 4px; text-align: center; color: var(--text-secondary); font-size: 0.85rem; }
+
+/* 試合一覧 */
+.mt-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-bottom: 12px; }
+.mt-filters select { margin-left: 6px; padding: 6px 8px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-primary); }
+.mt-badge { display: inline-block; border-radius: 4px; padding: 0 8px; font-size: 0.8rem; font-weight: 600; line-height: 1.6; }
+.mt-button {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--accent-blue);
+  font-size: 0.85rem;
+  padding: 2px 10px;
+}
+.mt-button:hover { border-color: var(--accent-blue); }
+
+.mt-ab a:focus-visible, .mt-button:focus-visible, .mt-record:focus-visible, .mt-form button:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+/* 試合の流れ */
+.mt-dialog { width: min(960px, calc(100vw - 24px)); border: 1px solid var(--border-color); border-radius: 12px; padding: 24px; }
+.mt-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.mt-dialog-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
+.mt-dialog-head h2 { font-size: 1.5rem; margin: 0; }
+.mt-dialog-head button { flex-shrink: 0; }
+.mt-flow { min-width: 640px; width: 100%; display: block; }
+.mt-flow text { font-size: 12px; fill: var(--text-secondary); }
+.mt-flow .mt-flow-score { font-weight: 700; fill: var(--text-primary); }
+.mt-goal-list { padding-left: 1.2em; margin: 8px 0; }
+
+@media (max-width: 768px) {
+  .mt-columns { grid-template-columns: 1fr; }
+  .mt-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mt-stats-wide { grid-column: 1 / -1; }
+  .mt-ab { grid-template-columns: 1fr; gap: 8px; }
+  .mt-duel-row { grid-template-columns: 2.4em minmax(0, 1fr) 8.5em minmax(0, 1fr) 2.4em; gap: 4px; font-size: 0.8rem; }
+  .mt-hero-value { font-size: 3rem; }
+  .mt-dialog { padding: 16px; }
+}

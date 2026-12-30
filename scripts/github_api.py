@@ -37,11 +37,12 @@ class GitHubWorkflowAPI:
         }
         self.time_format = "%Y-%m-%dT%H:%M:%SZ"
 
-    def get_workflow_duration_list(self, repo: str, workflow_id: str, accurate=False, cutoff_date=None, skip_run_ids=None):
+    def get_workflow_duration_list(self, repo: str, workflow_id: str, accurate=False, cutoff_date=None, skip_run_ids=None, filters=None):
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         skip_run_ids = skip_run_ids or set()
-        payloads = {"per_page": 100, "status": "completed", "page": "1"}
+        # filters: runs API の絞り込み（branch, event など）
+        payloads = {**(filters or {}), "per_page": 100, "status": "completed", "page": "1"}
         endpoint = (
             f"https://api.github.com/repos/{repo}/actions/workflows/{workflow_id}/runs"
         )
@@ -154,9 +155,13 @@ class GitHubWorkflowAPI:
                 result[name] = data.decode("utf-8")
         return result
 
-    def get_run_artifacts(self, repo: str, run_id: int) -> list:
+    def get_run_artifacts(self, repo: str, run_id: int, name: str | None = None) -> list:
+        """runの成果物を最大100件返す。それより多いrunでは name で絞り込むこと。"""
         endpoint = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts"
-        response = _get_with_retry(endpoint, headers=self.headers).json()
+        params = {"per_page": 100}
+        if name:
+            params["name"] = name
+        response = _get_with_retry(endpoint, headers=self.headers, params=params).json()
         return response.get("artifacts", [])
 
     def download_artifact(self, repo: str, artifact_id: int) -> dict:
@@ -170,6 +175,14 @@ class GitHubWorkflowAPI:
             endpoint, headers=self.headers, allow_redirects=True
         ).content
         return self._extract_zip_to_dict(response)
+
+    def is_ancestor(self, repo: str, sha: str, branch: str) -> bool:
+        """sha が branch の履歴に含まれるか。"""
+        endpoint = f"https://api.github.com/repos/{repo}/compare/{sha}...{branch}"
+        response = _get_with_retry(
+            endpoint, headers=self.headers, params={"per_page": 1}
+        ).json()
+        return response["status"] in ("ahead", "identical")
 
 
 class GithubPullRequestAPI:
